@@ -1,6 +1,7 @@
 module arm64
 
 import os
+import v.linker
 
 fn object_u32(data []u8, off int) u32 {
 	return u32(data[off]) | (u32(data[off + 1]) << 8) | (u32(data[off + 2]) << 16) | (u32(data[off + 3]) << 24)
@@ -139,8 +140,8 @@ fn parse_object(data []u8) ParsedObject {
 	}
 }
 
-fn sample_object() &MachOObject {
-	mut m := MachOObject.new()
+fn sample_object() &linker.MachOObject {
+	mut m := linker.MachOObject.new()
 	// main: bl _helper (forward, undefined at first), adrp/add of a string,
 	// bl _puts (libc), bl _malloc (a libc-named V wrapper below)
 	helper_ref := m.add_undefined('_helper')
@@ -171,7 +172,7 @@ fn test_write_object_is_a_relocatable_object_for_the_system_linker() {
 	defer {
 		os.rm(path) or {}
 	}
-	m.write_object(path, MachOObjectOptions{
+	m.write_object(path, linker.MachOObjectOptions{
 		exported: {
 			'_main':    true
 			'_helper':  true
@@ -244,7 +245,7 @@ fn test_write_object_keeps_freestanding_runtime_definitions() {
 	defer {
 		os.rm(path) or {}
 	}
-	m.write_object(path, MachOObjectOptions{ freestanding: true })!
+	m.write_object(path, linker.MachOObjectOptions{ freestanding: true })!
 	o := parse_object(os.read_bytes(path)!)
 	names := o.symbols.map(it.name)
 	assert 'ltmp_v_shadowed_malloc' !in names
@@ -262,7 +263,7 @@ fn test_encode_macos_version() {
 // Definitions stay local unless they are exported, so V's own names cannot
 // clash with C code linked next to the object.
 fn test_write_object_keeps_unexported_definitions_local() {
-	mut m := MachOObject.new()
+	mut m := linker.MachOObject.new()
 	m.text_data << [u8(0xc0), 0x03, 0x5f, 0xd6]
 	m.add_symbol('_main', 0, true, 1)
 	m.add_symbol('_print', 0, true, 1)
@@ -270,7 +271,7 @@ fn test_write_object_keeps_unexported_definitions_local() {
 	defer {
 		os.rm(path) or {}
 	}
-	m.write_object(path, MachOObjectOptions{
+	m.write_object(path, linker.MachOObjectOptions{
 		exported: {
 			'_main': true
 		}

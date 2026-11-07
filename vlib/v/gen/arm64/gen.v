@@ -1,13 +1,14 @@
 module arm64
 
 import math.bits as mathbits
+import v.linker
 import v.ssa
 
 // Gen stores state for ARM64 code generation.
 pub struct Gen {
 mut:
 	m                 &ssa.Module  = unsafe { nil }
-	macho             &MachOObject = unsafe { nil }
+	macho             &linker.MachOObject = unsafe { nil }
 	text_words        []u32
 	fallthrough_block int = -1
 	// The loop-continuing successor of each rotated loop test.
@@ -116,8 +117,8 @@ struct Arm64HfaLayout {
 pub fn Gen.new(m &ssa.Module) &Gen {
 	return &Gen{
 		m:                    m
-		macho:                MachOObject.new()
-		text_words:           []u32{}
+		macho:                linker.MachOObject.new()
+		text_words:           []u32{cap: text_capacity}
 		stack_offsets:        []i32{}
 		alloca_offsets:       []i32{}
 		alloca_sizes:         []i32{}
@@ -164,7 +165,7 @@ fn (mut g Gen) materialize_text() {
 
 // write_and_link writes and link output for arm64.
 pub fn (mut g Gen) write_and_link(output string) {
-	mut l := Linker.new(g.macho)
+	mut l := linker.Linker.new(g.macho)
 	l.freestanding = g.freestanding
 	l.link(output, '_main')
 }
@@ -234,7 +235,7 @@ pub fn (mut g Gen) write_object(output string) ! {
 		exported['_' + cname] = true
 		exported['_' + fn_name] = cname == fn_name
 	}
-	g.macho.write_object(output, MachOObjectOptions{
+	g.macho.write_object(output, linker.MachOObjectOptions{
 		freestanding: g.freestanding
 		exported:     exported
 	})!
@@ -3134,7 +3135,7 @@ fn (mut g Gen) gen_string_eq(val_id int, instr ssa.Instruction) bool {
 			g.emit32(asm_b_cond(cond_ne, 5))
 			g.emit_string_address(init.operands[0], 1)
 			sym := g.macho.add_undefined('_' + g.c_symbol_name('memcmp', true))
-			g.macho.add_reloc(g.text_offset(), sym, arm64_reloc_branch26, true)
+			g.macho.add_reloc(g.text_offset(), sym, linker.arm64_reloc_branch26, true)
 			g.emit32(asm_bl(0))
 			g.emit32(asm_cmp_imm_w(Reg(0), 0))
 		}
@@ -3174,7 +3175,7 @@ fn (mut g Gen) emit_bytes_equal(val_id int, nonempty bool) {
 
 fn (mut g Gen) compare_bytes_libc() {
 	sym := g.macho.add_undefined('_' + g.c_symbol_name('memcmp', true))
-	g.macho.add_reloc(g.text_offset(), sym, arm64_reloc_branch26, true)
+	g.macho.add_reloc(g.text_offset(), sym, linker.arm64_reloc_branch26, true)
 	g.emit32(asm_bl(0))
 	g.emit32(asm_cmp_imm_w(Reg(0), 0))
 }
@@ -3858,9 +3859,13 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 	if is_indirect {
 		target_reg := g.load_val(fn_ref_id, 16)
 		g.emit32(asm_blr(Reg(target_reg)))
-	} else if plan.count != 0 {
-		sym := g.macho.add_undefined(descriptor_entry(fn_ref.index))
-		g.macho.add_reloc(g.text_offset(), sym, arm64_reloc_branch26, true)
+	} else if !is_c_extern && fn_name in g.fn_offsets {
+		target := g.fn_offsets[fn_name]
+		offset := (target - g.text_offset()) / 4
+		g.emit32(asm_bl(i32(offset)))
+	} else {
+		sym_idx := g.macho.add_undefined('_' + fn_name)
+		g.macho.add_reloc(g.text_offset(), sym_idx, linker.arm64_reloc_branch26, true)
 		g.emit32(asm_bl(0))
 	} else {
 		// Short variable-length copies skip the libc call, as compilers inline
@@ -3876,7 +3881,7 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 			g.emit32(asm_bl(i32(offset)))
 		} else {
 			sym_idx := g.macho.add_undefined('_' + g.c_symbol_name(fn_name, is_c_extern))
-			g.macho.add_reloc(g.text_offset(), sym_idx, arm64_reloc_branch26, true)
+			g.macho.add_reloc(g.text_offset(), sym_idx, linker.arm64_reloc_branch26, true)
 			g.emit32(asm_bl(0))
 		}
 		g.patch_small_copy_exits(copied)
@@ -4575,9 +4580,9 @@ fn (mut g Gen) emit_string_address(val_id int, reg int) {
 	str_sym_idx := g.string_symbol(g.m.values[val_id].name)
 
 	// ADRP + ADD to load address
-	g.macho.add_reloc(g.text_offset(), str_sym_idx, arm64_reloc_page21, true)
+	g.macho.add_reloc(g.text_offset(), str_sym_idx, linker.arm64_reloc_page21, true)
 	g.emit32(asm_adrp(Reg(reg)))
-	g.macho.add_reloc(g.text_offset(), str_sym_idx, arm64_reloc_pageoff12, false)
+	g.macho.add_reloc(g.text_offset(), str_sym_idx, linker.arm64_reloc_pageoff12, false)
 	g.emit32(asm_add_pageoff(Reg(reg)))
 }
 
@@ -4606,15 +4611,15 @@ fn (mut g Gen) emit_global_addr(reg int, name string) {
 		sym_idx = g.macho.add_undefined(sym_name)
 	}
 	if g.is_external_global(name) {
-		g.macho.add_reloc(g.text_offset(), sym_idx, arm64_reloc_got_load_page21, true)
+		g.macho.add_reloc(g.text_offset(), sym_idx, linker.arm64_reloc_got_load_page21, true)
 		g.emit32(asm_adrp(Reg(reg)))
-		g.macho.add_reloc(g.text_offset(), sym_idx, arm64_reloc_got_load_pageoff12, false)
+		g.macho.add_reloc(g.text_offset(), sym_idx, linker.arm64_reloc_got_load_pageoff12, false)
 		g.emit32(asm_ldr_pageoff(Reg(reg)))
 		return
 	}
-	g.macho.add_reloc(g.text_offset(), sym_idx, arm64_reloc_page21, true)
+	g.macho.add_reloc(g.text_offset(), sym_idx, linker.arm64_reloc_page21, true)
 	g.emit32(asm_adrp(Reg(reg)))
-	g.macho.add_reloc(g.text_offset(), sym_idx, arm64_reloc_pageoff12, false)
+	g.macho.add_reloc(g.text_offset(), sym_idx, linker.arm64_reloc_pageoff12, false)
 	g.emit32(asm_add_pageoff(Reg(reg)))
 }
 

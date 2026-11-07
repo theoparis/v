@@ -1,5 +1,6 @@
 module arm64
 
+import v.linker
 import v.ssa
 import v.workers
 
@@ -37,7 +38,7 @@ struct Arm64GenRange {
 // to the range, and its symbols use chunk-relative addresses.
 struct Arm64GenChunk {
 	text_words []u32
-	macho      &MachOObject = unsafe { nil }
+	macho      &linker.MachOObject = unsafe { nil }
 	strings    []string
 }
 
@@ -242,7 +243,7 @@ fn arm64_gen_worker(arg voidptr) voidptr {
 }
 
 fn (mut g Gen) begin_gen_chunk(text_capacity int) {
-	g.macho = MachOObject.new()
+	g.macho = linker.MachOObject.new()
 	g.text_words = []u32{cap: text_capacity}
 	g.fn_offsets = map[string]int{}
 	g.string_cache = map[string]int{}
