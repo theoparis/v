@@ -949,4 +949,13 @@ fn test_darwin_c_variadic_float32_is_promoted_before_storing() {
 	assert asm_fcvt_d_s(16, 16) in g.text_words
 	assert asm_fmov_x_d(Reg(8), 16) in g.text_words
 	assert asm_str(Reg(8), sp) in g.text_words
+
+fn test_native_output_writer_preserves_binary_bytes() {
+	path := os.join_path(os.vtmp_dir(), 'arm64-binary-writer-${os.getpid()}.o')
+	defer {
+		os.rm(path) or {}
+	}
+	bytes := [u8(0xCF), 0xFA, 0xED, 0xFE, 0, 10, 13, 26, 255]
+	assert linker.write_output_file(path, bytes)
+	assert os.read_bytes(path)! == bytes
 }

@@ -151,6 +151,10 @@ pub:
 	min_os string = '11.0'
 }
 
+// to_bytes serializes the object as a Mach-O MH_OBJECT file image.
+pub fn (mut m MachOObject) to_bytes() []u8 {
+	mut buf := []u8{}
+
 const mh_object = 1
 const lc_dysymtab_cmd = 0xb
 const lc_build_version_cmd = 0x32
@@ -423,8 +427,14 @@ pub fn (mut m MachOObject) write_object(path string, opts MachOObjectOptions) ! 
 	buf << symtab
 	buf << strtab
 
-	if !write_file_array_raw(path, buf) {
-		return error('failed to write Mach-O object `${path}`')
+	return buf
+}
+
+// write writes the Mach-O object to path.
+pub fn (mut m MachOObject) write(path string) {
+	bytes := m.to_bytes()
+	if !write_output_file(path, bytes) {
+		panic('failed to write Mach-O object')
 	}
 }
 
