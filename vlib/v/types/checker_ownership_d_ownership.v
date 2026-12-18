@@ -5022,7 +5022,7 @@ fn (mut tc TypeChecker) ownership_prescan_param_value_type(fn_node flat.Node, id
 			for i in 0 .. fn_node.children_count {
 				param := tc.a.child_node(&fn_node, i)
 				if param.kind == .param && param.value == node.value && node.value.len > 0 {
-					return tc.parse_type(param.typ)
+					return *tc.parse_type(param.typ)
 				}
 			}
 			return none
