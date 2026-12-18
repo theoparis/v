@@ -45,7 +45,7 @@ fn backtrace_exec_capture(args []string) (string, int) {
 		}
 	}
 	C.close(fd)
-	mut status := 0
+	mut status := i32(0)
 	for C.waitpid(pid, &status, 0) == -1 {
 		if C.errno != C.EINTR {
 			return output, -1
