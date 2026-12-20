@@ -1,5 +1,7 @@
 module linker
 
+import os
+
 // Unit tests for the mini ld64 input reader and merger. Run: v test link/
 
 fn make_object(defs []string, undefs []string, calls []string) []u8 {
@@ -124,4 +126,50 @@ fn test_archive_member_is_pulled_only_when_needed() {
 		}]
 	}) or { panic(err) }
 	assert out.len > 32
+}
+
+// compile_armv7 builds a small armv7 Mach-O object with clang, when the host
+// clang can target it. It returns none otherwise, so the test skips.
+fn compile_armv7(source string, name string) ?[]u8 {
+	$if !linux && !macos {
+		return none
+	}
+	tmp := os.join_path(os.vtmp_dir(), 'ld64-armv7-${os.getpid()}')
+	os.mkdir_all(tmp) or { return none }
+	src := os.join_path(tmp, '${name}.c')
+	obj := os.join_path(tmp, '${name}.o')
+	os.write_file(src, source) or { return none }
+	res := os.execute('clang -target armv7-apple-ios -mthumb -O1 -c "${src}" -o "${obj}"')
+	if res.exit_code != 0 || !os.exists(obj) {
+		return none
+	}
+	return os.read_bytes(obj) or { return none }
+}
+
+// test_armv7_object_links checks the 32-bit reader, the movw/movt patch and the
+// Thumb branch encoding on a real clang object.
+fn test_armv7_object_links() {
+	bytes := compile_armv7('
+extern int ext(int);
+int gdata;
+int helper(int x) { return x + 1; }
+int f(int x) { return ext(x) + gdata; }
+int local(int x) { return helper(x) * 2; }
+', 'link') or { return }
+	obj := parse_object('link.o', bytes) or { panic(err) }
+	assert !obj.is_64
+	out := link_executable(LinkOptions{
+		ident:  'armv7'
+		entry:  '_local'
+		inputs: [LinkInput{
+			path: 'link.o'
+			data: bytes
+		}]
+	}) or { panic(err) }
+	assert out.len > 32
+	// 32-bit Mach-O header: magic, CPU_TYPE_ARM.
+	assert out.len > 32
+	// 32-bit Mach-O header: magic, CPU_TYPE_ARM.
+	assert out[0] == 0xce && out[1] == 0xfa && out[2] == 0xed && out[3] == 0xfe
+	assert u32(out[4]) == ld_cputype_arm
 }

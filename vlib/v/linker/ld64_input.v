@@ -1,12 +1,18 @@
 module linker
 
-// Input side of the mini ld64: reads arm64 MH_OBJECT files and ar(1) archives
-// into section, symbol and relocation tables. ld64_link.v lays them out.
+// Input side of the mini ld64: reads 32-bit (armv7) and 64-bit (arm64) MH_OBJECT
+// files and ar(1) archives into section, symbol and relocation tables.
+// ld64_link.v lays them out.
 
 const ld_magic_64 = u32(0xfeedfacf)
+const ld_magic_32 = u32(0xfeedface)
 const ld_filetype_object = u32(1)
+const ld_cputype_arm = u32(12)
 const ld_cputype_arm64 = u32(0x0100000c)
+const ld_header_64_size = 32
+const ld_header_32_size = 28
 const ld_cmd_segment_64 = u32(0x19)
+const ld_cmd_segment_32 = u32(0x01)
 const ld_cmd_symtab = u32(0x02)
 const ld_sect_header_size = 80
 const ld_nlist_size = 16
@@ -36,11 +42,14 @@ const ld_reloc_addend = 10
 // ObjReloc is one relocation_info entry.
 struct ObjReloc {
 	addr   u32
-	symnum u32
+	symnum u32 // or r_value for a scattered relocation
 	pcrel  bool
 	length u8
 	extern bool
 	type_  u8
+	// scattered relocations pack the address and type into one word; the pair
+	// entries of a SECTDIFF carry the target as r_value.
+	scattered bool
 }
 
 // ObjSection is one section of an input object. data is empty for zero-fill sections.
@@ -55,7 +64,7 @@ struct ObjSection {
 	relocs   []ObjReloc
 }
 
-// ObjSymbol is one nlist_64 entry.
+// ObjSymbol is one nlist or nlist_64 entry.
 struct ObjSymbol {
 	name  string
 	type_ u8
@@ -67,6 +76,7 @@ struct ObjSymbol {
 // ObjectFile is a parsed MH_OBJECT.
 struct ObjectFile {
 	path     string
+	is_64    bool
 	sections []ObjSection
 	symbols  []ObjSymbol
 }
@@ -111,24 +121,28 @@ fn cstr_at(d []u8, off int) !string {
 	return d[off..end].bytestr()
 }
 
-// is_object reports whether d starts with the 64-bit little-endian Mach-O magic.
+// is_object reports whether d starts with a supported little-endian Mach-O magic.
 fn is_object(d []u8) bool {
 	if d.len < 4 {
 		return false
 	}
 	magic := rd_u32(d, 0) or { u32(0) }
-	return magic == ld_magic_64
+	return magic == ld_magic_64 || magic == ld_magic_32
 }
 
-// parse_object reads one arm64 MH_OBJECT file.
+// parse_object reads one armv7 or arm64 MH_OBJECT file.
 fn parse_object(path string, d []u8) !ObjectFile {
-	if !is_object(d) || d.len < 32 {
-		return error('${path}: not a 64-bit Mach-O object file')
+	if !is_object(d) || d.len < ld_header_32_size {
+		return error('${path}: not a Mach-O object file')
 	}
+	magic := rd_u32(d, 0)!
+	is_64 := magic == ld_magic_64
+	header_size := if is_64 { ld_header_64_size } else { ld_header_32_size }
+	nlist_size := if is_64 { ld_nlist_size } else { ld_nlist_size - 4 }
 	cputype := rd_u32(d, 4)!
 	filetype := rd_u32(d, 12)!
-	if cputype != ld_cputype_arm64 {
-		return error('${path}: built for cputype 0x${cputype.hex()}, but only arm64 can be linked')
+	if cputype != ld_cputype_arm64 && cputype != ld_cputype_arm {
+		return error('${path}: built for cputype 0x${cputype.hex()}, but only armv7 and arm64 can be linked')
 	}
 	if filetype != ld_filetype_object {
 		return error('${path}: not a relocatable object (MH_OBJECT); dylibs and executables cannot be linked as inputs')
@@ -138,7 +152,7 @@ fn parse_object(path string, d []u8) !ObjectFile {
 	mut symoff := 0
 	mut nsyms := 0
 	mut stroff := 0
-	mut off := 32
+	mut off := header_size
 	for _ in 0 .. ncmds {
 		cmd := rd_u32(d, off)!
 		cmdsize := int(rd_u32(d, off + 4)!)
@@ -150,6 +164,11 @@ fn parse_object(path string, d []u8) !ObjectFile {
 			for i in 0 .. nsects {
 				sections << read_section(path, d, off + 72 + i * ld_sect_header_size)!
 			}
+		} else if cmd == ld_cmd_segment_32 {
+			nsects := int(rd_u32(d, off + 48)!)
+			for i in 0 .. nsects {
+				sections << read_section_32(path, d, off + 56 + i * 68)!
+			}
 		} else if cmd == ld_cmd_symtab {
 			symoff = int(rd_u32(d, off + 8)!)
 			nsyms = int(rd_u32(d, off + 12)!)
@@ -159,24 +178,26 @@ fn parse_object(path string, d []u8) !ObjectFile {
 	}
 	mut syms := []ObjSymbol{}
 	if nsyms > 0 {
-		if symoff + nsyms * ld_nlist_size > d.len {
+		if symoff + nsyms * nlist_size > d.len {
 			return error('${path}: symbol table past end of file')
 		}
 		for i in 0 .. nsyms {
-			e := symoff + i * ld_nlist_size
+			e := symoff + i * nlist_size
 			strx := int(rd_u32(d, e)!)
 			name := cstr_at(d, stroff + strx)!
+			value := if is_64 { rd_u64(d, e + 8)! } else { u64(rd_u32(d, e + 8)!) }
 			syms << ObjSymbol{
 				name:  name
 				type_: d[e + 4]
 				sect:  d[e + 5]
 				desc:  rd_u16(d, e + 6)!
-				value: rd_u64(d, e + 8)!
+				value: value
 			}
 		}
 	}
 	return ObjectFile{
 		path:     path
+		is_64:    is_64
 		sections: sections
 		symbols:  syms
 	}
@@ -201,15 +222,28 @@ fn read_section(path string, d []u8, s int) !ObjSection {
 	mut relocs := []ObjReloc{}
 	for j in 0 .. nreloc {
 		ro := reloff + j * ld_reloc_size
-		addr := rd_u32(d, ro)!
+		first := rd_u32(d, ro)!
 		info := rd_u32(d, ro + 4)!
-		relocs << ObjReloc{
-			addr:   addr
-			symnum: info & 0xffffff
-			pcrel:  ((info >> 24) & 1) == 1
-			length: u8((info >> 25) & 3)
-			extern: ((info >> 27) & 1) == 1
-			type_:  u8(info >> 28)
+		if first & 0x80000000 != 0 {
+			// macho_scattered_relocation_info: address in the low 24 bits.
+			relocs << ObjReloc{
+				addr:      first & 0xffffff
+				symnum:    info
+				pcrel:     ((first >> 30) & 1) == 1
+				length:    u8((first >> 28) & 3)
+				extern:    false
+				type_:     u8((first >> 24) & 0xf)
+				scattered: true
+			}
+		} else {
+			relocs << ObjReloc{
+				addr:   first
+				symnum: info & 0xffffff
+				pcrel:  ((info >> 24) & 1) == 1
+				length: u8((info >> 25) & 3)
+				extern: ((info >> 27) & 1) == 1
+				type_:  u8(info >> 28)
+			}
 		}
 	}
 	return ObjSection{
@@ -224,12 +258,69 @@ fn read_section(path string, d []u8, s int) !ObjSection {
 	}
 }
 
+// read_section_32 decodes one 32-bit section header and its contents and relocations.
+// The 32-bit `section` header is addr, size, offset, ... while `section_64` is
+// addr (8 bytes), size (8 bytes), offset, so the field offsets differ.
+fn read_section_32(path string, d []u8, s int) !ObjSection {
+	flags := rd_u32(d, s + 56)!
+	size := rd_u32(d, s + 36)!
+	foff := int(rd_u32(d, s + 40)!)
+	reloff := int(rd_u32(d, s + 48)!)
+	nreloc := int(rd_u32(d, s + 52)!)
+	sect_type := flags & 0xff
+	zerofill := sect_type == ld_sect_zerofill || sect_type == ld_sect_gb_zerofill
+	mut data := []u8{}
+	if !zerofill {
+		if u64(foff) + u64(size) > u64(d.len) {
+			return error('${path}: section data past end of file')
+		}
+		data = d[foff..foff + int(size)].clone()
+	}
+	mut relocs := []ObjReloc{}
+	for j in 0 .. nreloc {
+		ro := reloff + j * ld_reloc_size
+		first := rd_u32(d, ro)!
+		info := rd_u32(d, ro + 4)!
+		if first & 0x80000000 != 0 {
+			// macho_scattered_relocation_info: address in the low 24 bits.
+			relocs << ObjReloc{
+				addr:      first & 0xffffff
+				symnum:    info
+				pcrel:     ((first >> 30) & 1) == 1
+				length:    u8((first >> 28) & 3)
+				extern:    false
+				type_:     u8((first >> 24) & 0xf)
+				scattered: true
+			}
+		} else {
+			relocs << ObjReloc{
+				addr:   first
+				symnum: info & 0xffffff
+				pcrel:  ((info >> 24) & 1) == 1
+				length: u8((info >> 25) & 3)
+				extern: ((info >> 27) & 1) == 1
+				type_:  u8(info >> 28)
+			}
+		}
+	}
+	return ObjSection{
+		segname:  fixed_name(d, s + 16)
+		sectname: fixed_name(d, s)
+		addr:     u64(rd_u32(d, s + 32)!)
+		size:     u64(size)
+		align:    rd_u32(d, s + 44)!
+		flags:    flags
+		data:     data
+		relocs:   relocs
+	}
+}
+
 // is_archive reports whether d is an ar(1) archive ("!<arch>\n").
 fn is_archive(d []u8) bool {
 	return d.len >= 8 && d[0..8].bytestr() == '!<arch>\n'
 }
 
-// read_archive returns the arm64 object members of an ar archive. Non-object
+// read_archive returns the object members of an ar archive. Non-object
 // members (the symbol index, bitcode, ...) are skipped.
 fn read_archive(path string, d []u8) ![]ObjectFile {
 	mut objs := []ObjectFile{}

@@ -4,10 +4,13 @@
 
 module linker
 
-// Mach-O Constants for ARM64
+// Mach-O Constants for ARM64 and ARM
 pub const mh_magic_64 = u32(0xfeedfacf)
+pub const mh_magic_32 = u32(0xfeedface)
 pub const cpu_type_arm64 = 0x0100000c
 pub const cpu_subtype_arm64_all = 0
+pub const cpu_type_arm = 12
+pub const cpu_subtype_arm_v7 = 9
 
 pub const lc_segment_64 = 0x19
 pub const lc_symtab = 0x2

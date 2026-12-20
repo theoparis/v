@@ -35,6 +35,9 @@ const cs_page_shift_arm64 = 14 // log2(16384)
 // ARM64 page size on macOS
 const page_size = 0x4000 // 16KB
 
+// armv7 page size
+const page_size_32 = 0x1000 // 4KB
+
 // Base address for executables
 const base_addr = u64(0x100000000)
 
@@ -154,6 +157,11 @@ pub mut:
 	// (the `-freestanding` runtime's malloc/free/memcpy/exit/...) instead of
 	// forcing them to libSystem.
 	freestanding bool
+	// platform is the LC_BUILD_VERSION platform (1 macOS, 2 iOS).
+	platform u32 = 1
+	// is_64 emits a 64-bit arm64 image; false emits a 32-bit armv7 image. It
+	// follows the merged object's inputs, set by Linker.new.
+	is_64 bool = true
 
 	// Output buffer
 mut:
@@ -314,6 +322,8 @@ pub fn (mut l Linker) link_bytes(output_path string, entry_name string) []u8 {
 		}
 	}
 
+	page := if l.is_64 { page_size } else { page_size_32 }
+
 	// Calculate layout
 	// On macOS, __TEXT segment MUST start at fileoff 0
 	// The header and load commands are inside the __TEXT segment
@@ -361,7 +371,7 @@ pub fn (mut l Linker) link_bytes(output_path string, entry_name string) []u8 {
 
 	// Text segment size includes header, load commands, code, cstrings, stubs
 	text_content_end := l.stubs_offset + l.stubs_size
-	l.text_size = (text_content_end + page_size - 1) & ~(page_size - 1)
+	l.text_size = (text_content_end + page - 1) & ~(page - 1)
 
 	// Data segment follows text
 	l.data_fileoff = l.text_size
@@ -376,9 +386,9 @@ pub fn (mut l Linker) link_bytes(output_path string, entry_name string) []u8 {
 	l.got_offset = got_offset
 
 	data_content_size := got_offset + l.got_size
-	l.data_size = (data_content_size + page_size - 1) & ~(page_size - 1)
+	l.data_size = (data_content_size + page - 1) & ~(page - 1)
 	if l.data_size == 0 {
-		l.data_size = page_size
+		l.data_size = page
 	}
 
 	bind_info := l.generate_bind_info(got_offset)
@@ -553,16 +563,24 @@ pub fn (mut l Linker) link(output_path string, entry_name string) {
 	write_executable(output_path, bytes)
 }
 
-// write_header writes header output for arm64.
+// write_header writes the Mach-O header for the selected architecture.
 fn (mut l Linker) write_header(ncmds int, cmdsize int) {
-	write_mh_magic_64(mut l.buf)
-	write_u32_le(mut l.buf, u32(cpu_type_arm64))
-	write_u32_le(mut l.buf, u32(cpu_subtype_arm64_all))
+	if l.is_64 {
+		write_mh_magic_64(mut l.buf)
+		write_u32_le(mut l.buf, u32(cpu_type_arm64))
+		write_u32_le(mut l.buf, u32(cpu_subtype_arm64_all))
+	} else {
+		write_u32_le(mut l.buf, mh_magic_32)
+		write_u32_le(mut l.buf, u32(cpu_type_arm))
+		write_u32_le(mut l.buf, u32(cpu_subtype_arm_v7))
+	}
 	write_u32_le(mut l.buf, mh_execute)
 	write_u32_le(mut l.buf, u32(ncmds))
 	write_u32_le(mut l.buf, u32(cmdsize))
 	write_u32_le(mut l.buf, 0x00200085) // MH_NOUNDEFS | MH_DYLDLINK | MH_TWOLEVEL | MH_PIE
-	write_u32_le(mut l.buf, 0) // reserved
+	if l.is_64 {
+		write_u32_le(mut l.buf, 0) // reserved
+	}
 }
 
 // write_pagezero_segment writes pagezero segment output for arm64.
@@ -795,7 +813,7 @@ fn (mut l Linker) write_uuid() {
 fn (mut l Linker) write_build_version() {
 	write_u32_le(mut l.buf, u32(lc_build_version))
 	write_u32_le(mut l.buf, 24)
-	write_u32_le(mut l.buf, 1) // platform: MACOS
+	write_u32_le(mut l.buf, l.platform) // platform: MACOS or IOS
 	write_u32_le(mut l.buf, 0x000b0000) // minos: 11.0.0
 	write_u32_le(mut l.buf, 0x000b0000) // sdk: 11.0.0
 	write_u32_le(mut l.buf, 0) // ntools
@@ -1196,6 +1214,62 @@ fn (mut l Linker) write_text_with_relocations() {
 				new_instr := (instr & 0xFC000000) | u32(imm26)
 				write_u32_le_at_arr(mut text, r.addr, new_instr)
 			}
+			arm_reloc_branch24 {
+				// ARM/Thumb branch: PC-relative, encoded per the instruction.
+				if sym_addr == 0 {
+					eprintln('LINKER: unresolved branch to "${sym_name}" (idx=${r.sym_idx}) at text offset ${r.addr}')
+					exit(1)
+				}
+				instr := read_u32_le(text, r.addr)
+				if (instr & 0x08000000) != 0 {
+					// ARM: BL/B with a 24-bit word offset (PC is +8).
+					rel := i64(sym_addr) - (i64(pc) + 8)
+					if rel < -(i64(1) << 25) || rel >= (i64(1) << 25) {
+						eprintln('LINKER: `${sym_name}` is out of branch range')
+						exit(1)
+					}
+					imm24 := (rel >> 2) & 0xFFFFFF
+					write_u32_le_at_arr(mut text, r.addr, (instr & 0xFF000000) | u32(imm24))
+				} else {
+					// Thumb BL: two 16-bit halves, offset = S:I1:I2:imm10:imm11:0 (PC is +4).
+					rel := i64(sym_addr) - (i64(pc) + 4)
+					if rel < -(i64(1) << 24) || rel >= (i64(1) << 24) {
+						eprintln('LINKER: `${sym_name}` is out of branch range')
+						exit(1)
+					}
+					hi := u16(instr & 0xffff)
+					lo := u16(instr >> 16)
+					imm11 := (rel >> 1) & 0x7ff
+					imm10 := (rel >> 12) & 0x3ff
+					s := (rel >> 23) & 1
+					i1 := (rel >> 22) & 1
+					i2 := (rel >> 21) & 1
+					first := (hi & 0xf800) | u16(s << 10) | u16(imm10)
+					second := (lo & 0xd000) | u16(i2 << 13) | u16(i1 << 11) | u16(imm11)
+					write_u16_le_at_arr(mut text, r.addr, first)
+					write_u16_le_at_arr(mut text, r.addr + 2, second)
+				}
+			}
+			arm_reloc_thumb_branch22 {
+				// Thumb B.W: S:J1:J2:imm10:imm11:0 (PC is +4).
+				if sym_addr == 0 {
+					eprintln('LINKER: unresolved branch to "${sym_name}" (idx=${r.sym_idx}) at text offset ${r.addr}')
+					exit(1)
+				}
+				instr := read_u32_le(text, r.addr)
+				rel := i64(sym_addr) - (i64(pc) + 4)
+				hi := u16(instr & 0xffff)
+				lo := u16(instr >> 16)
+				imm11 := (rel >> 1) & 0x7ff
+				imm10 := (rel >> 12) & 0x3ff
+				s := (rel >> 23) & 1
+				j1 := (rel >> 22) & 1
+				j2 := (rel >> 21) & 1
+				first := (hi & 0xf800) | u16(s << 10) | u16(imm10)
+				second := (lo & 0xd000) | u16(j1 << 13) | u16(j2 << 11) | u16(imm11)
+				write_u16_le_at_arr(mut text, r.addr, first)
+				write_u16_le_at_arr(mut text, r.addr + 2, second)
+			}
 			arm64_reloc_page21 {
 				// ADRP instruction: PC-relative page address
 				sym_page := i64(sym_addr) & ~0xFFF
@@ -1311,6 +1385,11 @@ pub fn read_u32_le(data []u8, off int) u32 {
 }
 
 // write_u32_le_at_arr writes u32 le at arr output for arm64.
+fn write_u16_le_at_arr(mut data []u8, off int, v u16) {
+	data[off] = u8(v)
+	data[off + 1] = u8(v >> 8)
+}
+
 fn write_u32_le_at_arr(mut data []u8, off int, v u32) {
 	data[off] = u8(v)
 	data[off + 1] = u8(v >> 8)
