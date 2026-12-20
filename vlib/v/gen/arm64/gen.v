@@ -7,7 +7,7 @@ import v.ssa
 // Gen stores state for ARM64 code generation.
 pub struct Gen {
 mut:
-	m                 &ssa.Module  = unsafe { nil }
+	m                 &ssa.Module         = unsafe { nil }
 	macho             &linker.MachOObject = unsafe { nil }
 	text_words        []u32
 	fallthrough_block int = -1
@@ -115,6 +115,10 @@ struct Arm64HfaLayout {
 
 // new creates a Gen value for arm64.
 pub fn Gen.new(m &ssa.Module) &Gen {
+	return new_gen_with_text_capacity(m, m.instrs.len * 28)
+}
+
+fn new_gen_with_text_capacity(m &ssa.Module, text_capacity int) &Gen {
 	return &Gen{
 		m:                    m
 		macho:                linker.MachOObject.new()
@@ -516,7 +520,7 @@ fn (mut g Gen) gen_post_pass() {
 	// The ones C must call through a C-convention entry already have it.
 	for fn_name, cname in g.m.export_aliases {
 		if cname == fn_name || cname in g.export_entries
-			|| ('_' + cname in force_external_syms && !g.freestanding) {
+			|| ('_' + cname in linker.force_external_syms && !g.freestanding) {
 			continue
 		}
 		if idx := g.macho.sym_by_name['_' + fn_name] {
@@ -729,7 +733,7 @@ fn (mut g Gen) gen_func(func_idx int) {
 	if func_idx == g.m.array_push_id && !g.freestanding && 'memcpy' !in g.m.export_c_names
 		&& g.emit_array_push_leaf(func) {
 		// Keep the framed fallback in its own unwind range.
-		g.macho.unwind_saved_pairs[sym_name] = unwind_frameless
+		g.macho.unwind_saved_pairs[sym_name] = linker.unwind_frameless
 		sym_name = 'l_v_array_push_fallback'
 		g.macho.add_symbol(sym_name, u64(g.text_offset()), false, 1)
 	}
@@ -741,7 +745,7 @@ fn (mut g Gen) gen_func(func_idx int) {
 			descriptor := plan.args[i]
 			g.unpack_descriptor(descriptor.index, descriptor)
 		}
-		g.macho.unwind_saved_pairs[sym_name] = unwind_frameless
+		g.macho.unwind_saved_pairs[sym_name] = linker.unwind_frameless
 		sym_name = descriptor_entry(func_idx)
 		g.macho.add_symbol(sym_name, u64(g.text_offset()), false, 1)
 	}
@@ -751,7 +755,7 @@ fn (mut g Gen) gen_func(func_idx int) {
 		&& (g.stack_size == 0 || g.can_use_red_zone(&func))
 	if g.frameless {
 		g.stack_size = 0
-		g.macho.unwind_saved_pairs[sym_name] = unwind_frameless
+		g.macho.unwind_saved_pairs[sym_name] = linker.unwind_frameless
 	} else {
 		g.emit32(asm_stp_fp_lr_pre())
 		g.emit32(asm_mov_fp_sp())
@@ -3859,14 +3863,6 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 	if is_indirect {
 		target_reg := g.load_val(fn_ref_id, 16)
 		g.emit32(asm_blr(Reg(target_reg)))
-	} else if !is_c_extern && fn_name in g.fn_offsets {
-		target := g.fn_offsets[fn_name]
-		offset := (target - g.text_offset()) / 4
-		g.emit32(asm_bl(i32(offset)))
-	} else {
-		sym_idx := g.macho.add_undefined('_' + fn_name)
-		g.macho.add_reloc(g.text_offset(), sym_idx, linker.arm64_reloc_branch26, true)
-		g.emit32(asm_bl(0))
 	} else {
 		// Short variable-length copies skip the libc call, as compilers inline
 		// memcpy for small sizes. The arguments are already in x0-x2.
@@ -5761,4 +5757,9 @@ fn (g &Gen) calls_native_body(instr ssa.Instruction) bool {
 	}
 	callee := g.m.funcs[ref.index]
 	return !callee.is_c_extern && !callee.is_prototype && callee.blocks.len > 0
+}
+
+// write_elf writes the generated ARM64 code as an experimental Linux object.
+pub fn (mut g Gen) write_elf(path string) ! {
+	g.macho.write_elf(path)!
 }

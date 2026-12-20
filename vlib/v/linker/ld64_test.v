@@ -16,7 +16,13 @@ fn make_object(defs []string, undefs []string, calls []string) []u8 {
 		idx := m.add_undefined(c)
 		m.add_reloc(0, idx, arm64_reloc_branch26, true)
 	}
-	return m.to_bytes()
+	mut exported := map[string]bool{}
+	for d in defs {
+		exported[d] = true
+	}
+	return m.to_bytes_with_opts(MachOObjectOptions{
+		exported: exported
+	})
 }
 
 fn pad_right(s string, n int) string {

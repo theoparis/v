@@ -1,5 +1,6 @@
 module arm64
 
+import v.linker
 import v.ssa
 import v.workers
 
@@ -56,9 +57,13 @@ fn parallel_test_linked_text(g &Gen) []u8 {
 	mut text := g.macho.text_data.clone()
 	for relocation in g.macho.relocs {
 		symbol := g.macho.symbols[relocation.sym_idx]
-		if relocation.type_ == arm64_reloc_branch26 && symbol.sect == 1 {
+		if relocation.type_ == linker.arm64_reloc_branch26 && symbol.sect == 1 {
 			offset := i32(i64(symbol.value) - i64(relocation.addr)) / 4
-			write_u32_le_at_arr(mut text, relocation.addr, asm_bl(offset))
+			word := asm_bl(offset)
+			text[relocation.addr] = u8(word)
+			text[relocation.addr + 1] = u8(word >> 8)
+			text[relocation.addr + 2] = u8(word >> 16)
+			text[relocation.addr + 3] = u8(word >> 24)
 		}
 	}
 	return text

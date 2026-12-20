@@ -258,7 +258,7 @@ fn (mut g Gen) reserve_merged_output(chunks []Arm64GenChunk) {
 		relocs += chunk.macho.relocs.len
 	}
 	g.text_words = []u32{cap: words}
-	g.macho.relocs = []RelocationInfo{cap: relocs}
+	g.macho.relocs = []linker.RelocationInfo{cap: relocs}
 }
 
 // merge_gen_chunk appends a chunk to the object. A chunk's strings are looked up
@@ -277,7 +277,7 @@ fn (mut g Gen) merge_gen_chunk(chunk Arm64GenChunk) {
 			next_string++
 		} else {
 			value := if symbol.sect == 1 { symbol.value + u64(text_base) } else { symbol.value }
-			symbol_map[index] = g.macho.add_symbol(symbol.name, value, symbol.type_ & n_ext != 0,
+			symbol_map[index] = g.macho.add_symbol(symbol.name, value, symbol.type_ & linker.n_ext != 0,
 				symbol.sect)
 		}
 	}

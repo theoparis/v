@@ -75,7 +75,7 @@ fn test_elf_section_relative_symbols_preserve_binding_and_relocation_indices() {
 fn test_elf_data_symbols_use_the_data_alignment() {
 	path := os.join_path(os.vtmp_dir(), 'arm64_elf_data_align_${os.getpid()}.o')
 	defer { os.rm(path) or {} }
-	mut object := MachOObject.new()
+	mut object := linker.MachOObject.new()
 	// text + str is 8 mod 16, the case where an 8-aligned data base skews by 8.
 	object.text_data = []u8{len: 16}
 	object.str_data = []u8{len: 8}

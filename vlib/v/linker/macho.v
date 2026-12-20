@@ -151,21 +151,17 @@ pub:
 	min_os string = '11.0'
 }
 
-// to_bytes serializes the object as a Mach-O MH_OBJECT file image.
-pub fn (mut m MachOObject) to_bytes() []u8 {
-	mut buf := []u8{}
-
 const mh_object = 1
 const lc_dysymtab_cmd = 0xb
 const lc_build_version_cmd = 0x32
 const platform_macos = 1
-const n_ext = u8(0x01)
+pub const n_ext = u8(0x01)
 const n_undf = u8(0x00)
 const n_sect = u8(0x0e)
 const s_regular = u32(0)
 const s_zerofill = u32(1)
 const s_attr_debug = u32(0x02000000)
-const unwind_frameless = -1
+pub const unwind_frameless = -1
 const unwind_arm64_mode_frameless = u32(0x02000000)
 const unwind_arm64_mode_frame = u32(0x04000000)
 const s_attr_pure_instructions = u32(0x80000000)
@@ -216,6 +212,21 @@ fn encode_macos_version(version string) u32 {
 // and pthread_helper.o) must not clash with C code linked next to it. Only
 // `opts.exported` names and the program's own libc-named definitions stay external.
 pub fn (mut m MachOObject) write_object(path string, opts MachOObjectOptions) ! {
+	buf := m.to_bytes_with_opts(opts)
+	if !write_output_file(path, buf) {
+		return error('failed to write Mach-O object `${path}`')
+	}
+}
+
+// to_bytes serializes the object as a Mach-O MH_OBJECT file image, with the
+// sections, symbols and relocations of the generated code.
+pub fn (mut m MachOObject) to_bytes() []u8 {
+	return m.to_bytes_with_opts(MachOObjectOptions{})
+}
+
+// to_bytes_with_opts serializes the object, honouring opts.
+fn (mut m MachOObject) to_bytes_with_opts(opts MachOObjectOptions) []u8 {
+	mut buf := []u8{}
 	text_len := m.text_data.len
 	const_addr := text_len
 	const_len := m.str_data.len
@@ -342,7 +353,7 @@ pub fn (mut m MachOObject) write_object(path string, opts MachOObjectOptions) ! 
 	sym_off := unwind_reloc_off + unwind_relocs.len
 	str_off := sym_off + symtab.len
 
-	mut buf := []u8{cap: str_off + strtab.len}
+	buf = []u8{cap: str_off + strtab.len}
 	write_mh_magic_64(mut buf)
 	write_u32_le(mut buf, u32(cpu_type_arm64))
 	write_u32_le(mut buf, u32(cpu_subtype_arm64_all))
@@ -445,7 +456,7 @@ fn (m &MachOObject) data_file_len() int {
 	for end > 0 && m.data_data[end - 1] == 0 {
 		end--
 	}
-	return arm64_min_int((end + 15) & ~15, m.data_data.len)
+	return int_min((end + 15) & ~15, m.data_data.len)
 }
 
 // compact_unwind_functions returns the symbols of the functions that get a

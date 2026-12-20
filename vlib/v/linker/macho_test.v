@@ -8,3 +8,9 @@ fn test_native_main_stack_matches_macos_c_backend() {
 	assert read_u32_le(ld.buf, 16) == 64 * 1024 * 1024
 	assert read_u32_le(ld.buf, 20) == 0
 }
+
+fn test_encode_macos_version() {
+	assert encode_macos_version('11.0') == 0x000b0000
+	assert encode_macos_version('14.5') == 0x000e0500
+	assert encode_macos_version('10.15.7') == 0x000a0f07
+}

@@ -103,15 +103,6 @@ fn test_pruning_keeps_exported_bodies_aliases_and_dependencies() {
 	assert '_unused' !in g.macho.sym_by_name
 }
 
-fn test_native_main_stack_matches_macos_c_backend() {
-	mut linker := Linker.new(MachOObject.new())
-	linker.write_main_cmd(4096)
-	assert read_u32_le(linker.buf, 0) == lc_main
-	assert read_u32_le(linker.buf, 8) == 4096
-	assert read_u32_le(linker.buf, 16) == 64 * 1024 * 1024
-	assert read_u32_le(linker.buf, 20) == 0
-}
-
 fn test_sparse_codegen_slots_only_store_current_function_ids() {
 	mut m := ssa.Module.new()
 	for i in 0 .. 8 {
@@ -281,10 +272,10 @@ fn test_zero_aggregate_uses_address_fallback_past_immediate_range() {
 	pairs := 32
 	singles := 4096 - 2 * pairs
 	assert g.macho.text_data.len == (pairs + singles + 3) * 4
-	assert read_u32_le(g.macho.text_data, 0) == asm_stp_offset(xzr, xzr, Reg(9), 0)
-	assert read_u32_le(g.macho.text_data, (pairs - 1) * 4) == asm_stp_offset(xzr, xzr, Reg(9), 62)
-	assert read_u32_le(g.macho.text_data, pairs * 4) == asm_str_imm(xzr, Reg(9), 64)
-	assert read_u32_le(g.macho.text_data, (pairs + singles - 1) * 4) == asm_str_imm(xzr, Reg(9), 4095)
+	assert linker.read_u32_le(g.macho.text_data, 0) == asm_stp_offset(xzr, xzr, Reg(9), 0)
+	assert linker.read_u32_le(g.macho.text_data, (pairs - 1) * 4) == asm_stp_offset(xzr, xzr, Reg(9), 62)
+	assert linker.read_u32_le(g.macho.text_data, pairs * 4) == asm_str_imm(xzr, Reg(9), 64)
+	assert linker.read_u32_le(g.macho.text_data, (pairs + singles - 1) * 4) == asm_str_imm(xzr, Reg(9), 4095)
 	last := g.macho.text_data.len - 4
 	assert linker.read_u32_le(g.macho.text_data, last) == asm_str(xzr, Reg(11))
 }
@@ -407,8 +398,8 @@ fn test_global_string_load_copies_both_words() {
 	g.materialize_text()
 	assert g.macho.relocs.len == 2
 	assert g.macho.text_data.len == 16
-	assert read_u32_le(g.macho.text_data, 8) == asm_ldp_offset(Reg(10), Reg(11), Reg(9), 0)
-	assert read_u32_le(g.macho.text_data, 12) == asm_stp_offset(Reg(10), Reg(11), fp, -2)
+	assert linker.read_u32_le(g.macho.text_data, 8) == asm_ldp_offset(Reg(10), Reg(11), Reg(9), 0)
+	assert linker.read_u32_le(g.macho.text_data, 12) == asm_stp_offset(Reg(10), Reg(11), fp, -2)
 }
 
 fn test_signed_global_load_preserves_width_and_sign() {
@@ -772,7 +763,6 @@ fn test_f32_comparison_stays_single_precision() {
 	assert asm_fcmp_d(Reg(0), Reg(1)) !in words
 }
 
-
 fn test_c_variadic_argument_registers_follow_target_abi() {
 	for target_os in ['macos', 'linux'] {
 		mut m := ssa.Module.new()
@@ -798,7 +788,7 @@ fn test_c_variadic_argument_registers_follow_target_abi() {
 		g.materialize_text()
 		mut words := []u32{}
 		for i := 0; i < g.macho.text_data.len; i += 4 {
-			words << read_u32_le(g.macho.text_data, i)
+			words << linker.read_u32_le(g.macho.text_data, i)
 		}
 		assert (asm_fmov_d_x(0, Reg(9)) in words) == (target_os == 'linux')
 	}
@@ -886,7 +876,7 @@ fn test_leaf_uses_incoming_argument_and_extended_load_across_edge() {
 		mut g := Gen.new(m)
 		g.gen_func(f)
 		assert g.stack_size == 0
-		assert g.macho.unwind_saved_pairs['_extend'] == unwind_frameless
+		assert g.macho.unwind_saved_pairs['_extend'] == linker.unwind_frameless
 		assert g.block_offset(done)? == 0
 		load := if signed { asm_ldrsw(Reg(0), Reg(0)) } else { asm_ldr_w(Reg(0), Reg(0)) }
 		assert g.text_words == [load, asm_ret()]
@@ -949,6 +939,7 @@ fn test_darwin_c_variadic_float32_is_promoted_before_storing() {
 	assert asm_fcvt_d_s(16, 16) in g.text_words
 	assert asm_fmov_x_d(Reg(8), 16) in g.text_words
 	assert asm_str(Reg(8), sp) in g.text_words
+}
 
 fn test_native_output_writer_preserves_binary_bytes() {
 	path := os.join_path(os.vtmp_dir(), 'arm64-binary-writer-${os.getpid()}.o')

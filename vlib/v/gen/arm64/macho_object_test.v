@@ -145,14 +145,14 @@ fn sample_object() &linker.MachOObject {
 	// main: bl _helper (forward, undefined at first), adrp/add of a string,
 	// bl _puts (libc), bl _malloc (a libc-named V wrapper below)
 	helper_ref := m.add_undefined('_helper')
-	m.add_reloc(0, helper_ref, arm64_reloc_branch26, true)
+	m.add_reloc(0, helper_ref, linker.arm64_reloc_branch26, true)
 	puts_ref := m.add_undefined('_puts')
-	m.add_reloc(4, puts_ref, arm64_reloc_branch26, true)
+	m.add_reloc(4, puts_ref, linker.arm64_reloc_branch26, true)
 	malloc_ref := m.add_undefined('_malloc')
-	m.add_reloc(8, malloc_ref, arm64_reloc_branch26, true)
+	m.add_reloc(8, malloc_ref, linker.arm64_reloc_branch26, true)
 	str := m.add_symbol('L_str_0', 0, false, 2)
-	m.add_reloc(12, str, arm64_reloc_page21, true)
-	m.add_reloc(16, str, arm64_reloc_pageoff12, false)
+	m.add_reloc(12, str, linker.arm64_reloc_page21, true)
+	m.add_reloc(16, str, linker.arm64_reloc_pageoff12, false)
 	m.add_symbol('_main', 0, true, 1)
 	m.add_symbol('_helper', 20, true, 1)
 	m.add_symbol('_malloc', 24, true, 1)
@@ -230,13 +230,13 @@ fn test_write_object_is_a_relocatable_object_for_the_system_linker() {
 		relocs[r.addr] = r
 	}
 	assert names[relocs[0].symbol] == '_helper'
-	assert relocs[0].typ == arm64_reloc_branch26 && relocs[0].pcrel
+	assert relocs[0].typ == linker.arm64_reloc_branch26 && relocs[0].pcrel
 	assert names[relocs[4].symbol] == '_puts'
 	assert names[relocs[8].symbol] == '_malloc'
 	assert names[relocs[12].symbol] == 'L_str_0'
-	assert relocs[12].typ == arm64_reloc_page21
+	assert relocs[12].typ == linker.arm64_reloc_page21
 	assert names[relocs[16].symbol] == 'L_str_0'
-	assert relocs[16].typ == arm64_reloc_pageoff12 && !relocs[16].pcrel
+	assert relocs[16].typ == linker.arm64_reloc_pageoff12 && !relocs[16].pcrel
 }
 
 fn test_write_object_keeps_freestanding_runtime_definitions() {
@@ -252,12 +252,6 @@ fn test_write_object_keeps_freestanding_runtime_definitions() {
 	malloc := o.symbols[names.index('_malloc')]
 	assert malloc.typ == 0x0f
 	assert malloc.value == 24
-}
-
-fn test_encode_macos_version() {
-	assert encode_macos_version('11.0') == 0x000b0000
-	assert encode_macos_version('14.5') == 0x000e0500
-	assert encode_macos_version('10.15.7') == 0x000a0f07
 }
 
 // Definitions stay local unless they are exported, so V's own names cannot

@@ -1,5 +1,6 @@
 module arm64
 
+import v.linker
 import v.ssa
 
 // Entries for `@[export]` functions that C calls with the C calling convention.
@@ -179,7 +180,7 @@ fn (mut g Gen) gen_export_entries() map[string]bool {
 	names.sort()
 	for fn_name in names {
 		cname := g.m.export_aliases[fn_name]
-		if '_' + cname in force_external_syms && !g.freestanding {
+		if '_' + cname in linker.force_external_syms && !g.freestanding {
 			continue
 		}
 		// The parallel generator does not keep fn_offsets; the symbol has it.
